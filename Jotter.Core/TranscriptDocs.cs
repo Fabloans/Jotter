@@ -66,7 +66,8 @@ public sealed class TranscriptDocs(Func<DateTime>? utcNow = null)
     const int MaxFailures = 3;
 
     readonly Func<DateTime> now = utcNow ?? (() => DateTime.UtcNow);
-    string? done;            // the transcripts as they were when every doc was right
+    Snapshot? done;
+    sealed record Snapshot(string FolderId, long At, List<Wanted> Wanted, HashSet<string?> Notes);
     DateTime pausedUntil;
     string? noted;           // the "off" that is known to stand on the "Jotter" folder (see NoteOffAsync)
 
@@ -113,7 +114,7 @@ public sealed class TranscriptDocs(Func<DateTime>? utcNow = null)
                         if (!rule.On) { noted = folderId + "|" + rule.At; return rule; }
                     }
                 }
-                rule = await WriteAsync(api, folderId, folder, wanted, rule, ct);
+                rule = await WriteAsync(api, folderId, folder, wanted, NotesIn(listing), rule, ct);
             }
             else if (folder == null) await NoteOffAsync(api, folderId, rule, ct);
         }
@@ -184,6 +185,10 @@ public sealed class TranscriptDocs(Func<DateTime>? utcNow = null)
         Log.Error("Google Docs: " + what, ex);
     }
 
+    // A recording can keep its document alive even after the transcript is gone.
+    static HashSet<string?> NotesIn(IEnumerable<DriveFile> listing) =>
+        listing.Where(f => !f.IsFolder && !f.IsGoogleDoc && DriveSync.IsSupported(f.Name)).Select(f => f.NoteId).ToHashSet();
+
     /// <summary>The transcripts in the listing that get a doc, one per note.</summary>
     static List<Wanted> WantedIn(IEnumerable<DriveFile> listing) =>
         listing.Where(f => !f.IsFolder && !f.IsGoogleDoc && NoteIds.IsTranscript(f.Name) && f.NoteId != null && f.Md5.Length > 0)
@@ -194,7 +199,7 @@ public sealed class TranscriptDocs(Func<DateTime>? utcNow = null)
     /// Returns the option as it counts now. The listing of this sync can be minutes old, and another device may be deleting the docs
     /// right now: Drive is asked for the option itself before every write (also when the folder is in the trash already).
     /// </summary>
-    async Task<DocsRule> WriteAsync(IDriveDocs api, string folderId, DriveFile? folder, List<Wanted> wanted, DocsRule rule, CancellationToken ct)
+    async Task<DocsRule> WriteAsync(IDriveDocs api, string folderId, DriveFile? folder, List<Wanted> wanted, HashSet<string?> notes, DocsRule rule, CancellationToken ct)
     {
         if (folder == null)
         {
@@ -203,19 +208,25 @@ public sealed class TranscriptDocs(Func<DateTime>? utcNow = null)
             folder = FolderIn(await api.ListAsync(folderId, ct)) ?? made;
             if (folder.Id != made.Id) await api.TrashAsync(made.Id, ct);
         }
-        var state = $"{folder.Id}|{rule.At}\n" + string.Join('\n', wanted.Select(w => $"{w.NoteId}|{w.Md5}|{w.Name}"));
-        if (state == done) return rule;
-
-        var docs = await OneEachAsync(api, folder.Id, ct);
-        await TrashOrphansAsync(api, folderId, docs, wanted, ct);
+        if (done != null && done.FolderId == folder.Id && done.At == rule.At &&
+            done.Wanted.SequenceEqual(wanted) && done.Notes.SetEquals(notes)) return rule;
+        done = null; // A partial write also invalidates the previous successful snapshot.
 
         int writes = 0, failures = 0;
         var created = new List<string>();
         var complete = true;
         DocsRule? current = rule;
         async Task<bool> StillOnAsync() => (current = DocsRule.Decode(await api.GetPropertyAsync(folder.Id, FolderProperty, ct))) is { On: true };
+        // A device may have switched off mirroring and chosen to keep the docs since the listing was read.
+        async Task TrashIfOnAsync(string id)
+        {
+            if (current is { On: true } && await StillOnAsync()) await api.TrashAsync(id, ct);
+        }
+        var docs = await OneEachAsync(api, folder.Id, TrashIfOnAsync, ct);
+        if (current is { On: true }) await TrashOrphansAsync(api, folderId, docs, wanted, TrashIfOnAsync, ct);
         foreach (var w in wanted)
         {
+            if (current is not { On: true }) break;
             ct.ThrowIfCancellationRequested();
             docs.TryGetValue(w.NoteId, out var doc);
             if (doc != null && doc.DocOf == w.Md5 && doc.Name == w.Name) continue;
@@ -247,19 +258,20 @@ public sealed class TranscriptDocs(Func<DateTime>? utcNow = null)
             Log.Info("Google Docs: switched off on another device meanwhile, stopped");
             return current != null && current.At > rule.At ? current : rule;
         }
-        if (created.Count > 0) await OneEachAsync(api, folder.Id, ct);   // another device may have made the same ones meanwhile
+        if (created.Count > 0) await OneEachAsync(api, folder.Id, TrashIfOnAsync, ct);   // another device may have made the same ones meanwhile
+        if (current is not { On: true }) return current != null && current.At > rule.At ? current : rule;
         if (writes > 0) Log.Info($"Google Docs: {writes - failures} brought up to date{(complete ? "" : ", more to do")}");
-        if (complete) done = state;
+        if (complete) done = new Snapshot(folder.Id, rule.At, wanted, notes);
         return rule;
     }
 
     /// <summary>Jotter's docs in the folder by note id. A second doc of a note goes to the trash; every device keeps the same one, the oldest.</summary>
-    static async Task<Dictionary<string, DriveFile>> OneEachAsync(IDriveDocs api, string docsFolderId, CancellationToken ct)
+    static async Task<Dictionary<string, DriveFile>> OneEachAsync(IDriveDocs api, string docsFolderId, Func<string, Task> trash, CancellationToken ct)
     {
         var docs = new Dictionary<string, DriveFile>();
         foreach (var d in (await api.ListAsync(docsFolderId, ct)).Where(IsOurs)
                      .OrderBy(f => f.Created).ThenBy(f => f.Id, StringComparer.Ordinal))
-            if (!docs.TryAdd(d.NoteId!, d)) await api.TrashAsync(d.Id, ct);
+            if (!docs.TryAdd(d.NoteId!, d)) await trash(d.Id);
         return docs;
     }
 
@@ -268,15 +280,14 @@ public sealed class TranscriptDocs(Func<DateTime>? utcNow = null)
     /// after this sync read it. A note that only has no transcript right now keeps its doc, and an empty folder looks more like a
     /// read problem than like "everything was deleted" (the rule of the sync).
     /// </summary>
-    static async Task TrashOrphansAsync(IDriveDocs api, string folderId, Dictionary<string, DriveFile> docs, List<Wanted> wanted, CancellationToken ct)
+    static async Task TrashOrphansAsync(IDriveDocs api, string folderId, Dictionary<string, DriveFile> docs, List<Wanted> wanted, Func<string, Task> trash, CancellationToken ct)
     {
         var known = wanted.Select(w => w.NoteId).ToHashSet();
         var orphans = docs.Values.Where(d => !known.Contains(d.NoteId!)).ToList();
         if (orphans.Count == 0) return;
-        var there = (await api.ListAsync(folderId, ct)).Where(f => !f.IsFolder && !f.IsGoogleDoc && DriveSync.IsSupported(f.Name)).ToList();
-        if (there.Count == 0) return;
-        var notes = there.Select(f => f.NoteId).ToHashSet();
-        foreach (var d in orphans.Where(d => !notes.Contains(d.NoteId))) await api.TrashAsync(d.Id, ct);
+        var notes = NotesIn(await api.ListAsync(folderId, ct));
+        if (notes.Count == 0) return;
+        foreach (var d in orphans.Where(d => !notes.Contains(d.NoteId))) await trash(d.Id);
     }
 
     /// <summary>The transcript as it is on Drive, not the local file: that one may already be changed again.</summary>
