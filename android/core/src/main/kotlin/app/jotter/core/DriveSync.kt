@@ -335,10 +335,35 @@ class DriveSync(
         // Names of the synced files here (kept up to date below), so an untracked Drive file is checked against them in one step.
         val syncedNames = state.values.map { it.name.lowercase() }.toMutableSet()
 
-        // 3. Pull recordings before transcripts. Within each group, renames go first to free their old names.
+        // A watch can send a recording again after it got a title. Only compare files from the same minute,
+        // and only read the audio if a titled candidate exists. Keep counters out of the key (e.g. "(2)").
+        fun minuteOf(n: String) = NoteNaming.recordingKey(n.substringBeforeLast('.'))?.substringBeforeLast(' ')
+        fun titled(n: String) = NoteNaming.isAlreadyNamed(n.substringBeforeLast('.'))
+        val byMinute by lazy(LazyThreadSafetyMode.NONE) {
+            remoteFiles.asSequence().filter { !NoteIds.isTranscript(it.name) && titled(it.name) }.groupBy { minuteOf(it.name) }
+        }
+        fun redelivery(name: String, digest: () -> String): RemoteFile? {
+            if (NoteIds.isTranscript(name) || titled(name)) return null
+            val candidates = byMinute[minuteOf(name) ?: return null] ?: return null
+            val sha = digest()
+            if (sha.isEmpty()) return null
+            fun same(other: String) = sha.equals(other, ignoreCase = true)
+            return candidates.firstOrNull {
+                it.id !in held &&
+                    (same(it.sha256) || same(it.audioOrigin) && it.originRevision.isNotEmpty() && (it.originRevisionFor.isEmpty() || same(it.originRevisionFor))) &&
+                    stillHere(it, sha)
+            }
+        }
+        val localTexts by lazy(LazyThreadSafetyMode.NONE) {
+            listed.asSequence().filter { NoteIds.isTranscript(it.name) }.mapTo(hashSetOf()) { it.name.lowercase() }
+        }
+
+        // 3. Pull recordings before transcripts. Within each group, renames go first to free their old names, and files known here
+        //    come before new ones, so that a second copy is compared with the titled recording as it is on Drive now.
         val recordings = remoteFiles.filterNot { NoteIds.isTranscript(it.name) }.associateBy { it.noteId }
         val pullOrder = compareBy<RemoteFile> { NoteIds.isTranscript(it.name) }
             .thenByDescending { f -> state[f.id]?.let { it.name != f.name } == true }
+            .thenByDescending { it.id in state }
         for (r in remoteFiles.sortedWith(pullOrder)) {
             // Downloading the text now would occupy the name followTranscript needs on retry.
             if (NoteIds.isTranscript(r.name) && recordings[r.noteId]?.id in held) {
@@ -350,8 +375,8 @@ class DriveSync(
             if (e == null) {
                 val own = local.stat(r.name)
                 if (own == null) {
-                    val first = redelivery(r.name, r.sha256, remoteFiles)?.takeIf { it.created <= r.created }
-                    if (first != null && state[first.id]?.let { local.stat(it.name) } != null && remoteFiles.none { NoteIds.isTranscript(it.name) && it.noteId == r.noteId } &&
+                    val first = redelivery(r.name) { r.sha256 }?.takeIf { it.created <= r.created }
+                    if (first != null && NoteIds.transcriptName(r.name).lowercase() !in localTexts && remoteFiles.none { NoteIds.isTranscript(it.name) && it.noteId == r.noteId } &&
                         !starred(r.name) && Star.decode(r.star)?.on != true) {
                         // Another device put it up again. It is already here under its title, so the second copy does not become a note.
                         remote.trash(r.id); trashed++
@@ -472,9 +497,11 @@ class DriveSync(
         for (f in localFiles.sortedBy { it.name }) {
             if (f.name.lowercase() in tracked || f.name.lowercase() in heldNames) continue
             if (!readable(f.name)) { waiting = true; continue }
-            if (!starred(f.name) && local.stat(f.name.substringBeforeLast('.') + ".txt") == null && !NoteNaming.isAlreadyNamed(f.name.substringBeforeLast('.'))) {
-                val same = redelivery(f.name, hashOf(f.name, "SHA-256"), remoteFiles.filter { it.id !in held && local.stat(it.name) != null })
-                if (same != null) {
+            val sha by lazy(LazyThreadSafetyMode.NONE) { hashOf(f.name, "SHA-256") }
+            if (NoteIds.transcriptName(f.name).lowercase() !in localNames && !starred(f.name)) {
+                val same = redelivery(f.name) { sha }
+                if (same != null && local.freshStat(f.name) != f) { waiting = true; continue }
+                if (same != null && local.stat(NoteIds.transcriptName(f.name)) == null) {
                     // Handed over again by a watch or phone after it got its title: what is here already holds it.
                     try {
                         local.removeDuplicate(f.name); removed++
@@ -489,16 +516,7 @@ class DriveSync(
                 }
             }
             val property = removedEdits[f.size]?.let { candidates ->
-                val sha = MessageDigest.getInstance("SHA-256")
-                local.open(f.name).use { input ->
-                    val buffer = ByteArray(65536)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        sha.update(buffer, 0, n)
-                    }
-                }
-                val hash = sha.digest().toHexString().uppercase()
+                val hash = sha.uppercase()
                 candidates.firstOrNull { it.sha256.equals(hash, ignoreCase = true) }?.let { AudioProps(it.audioMark + ":" + hash, it.audioOrigin.ifEmpty { null }) }
             }
             val note = noteOfName[f.name.substringBeforeLast('.').lowercase()] ?: NoteIds.new()
@@ -643,19 +661,24 @@ class DriveSync(
     }
 
     /**
-     * The same recording handed over twice: a file without a title whose content a titled recording of the same minute holds,
-     * as it is or as its original kept on Drive (a watch or phone delivers it again after another device edited and titled it).
-     * Null when [name] is no such second copy.
+     * The titled file may have been replaced here and be about to overwrite the copy on Drive. Before removing a redelivery (its
+     * digest is [sha256]), read the local file: it holds the listed content, whatever its size and time say, or it is an edit of
+     * exactly that recording whose upload keeps the original on Drive as a version.
      */
-    private fun redelivery(name: String, sha256: String, others: List<RemoteFile>): RemoteFile? {
-        fun minuteOf(n: String) = NoteNaming.recordingKey(n.substringBeforeLast('.'))?.substringBeforeLast(' ')
-        fun titled(n: String) = NoteNaming.isAlreadyNamed(n.substringBeforeLast('.'))
-        if (sha256.isEmpty() || NoteIds.isTranscript(name) || titled(name)) return null
-        val minute = minuteOf(name) ?: return null
-        fun same(other: String) = sha256.equals(other, ignoreCase = true)
-        return others.firstOrNull {
-            !NoteIds.isTranscript(it.name) && titled(it.name) && minuteOf(it.name) == minute &&
-                (same(it.sha256) || same(it.audioOrigin) && it.originRevision.isNotEmpty() && (it.originRevisionFor.isEmpty() || same(it.originRevisionFor)))
+    private fun stillHere(file: RemoteFile, sha256: String): Boolean {
+        val e = state[file.id] ?: return false
+        if (file.sha256.isEmpty() || e.name != file.name) return false
+        return try {
+            val before = local.freshStat(e.name) ?: return false
+            val holds = file.sha256.equals(hashOf(e.name, "SHA-256"), ignoreCase = true) ||
+                originToKeep(e.name, local.audioMark(e.name)).equals(sha256, ignoreCase = true) &&
+                (file.originRevision.isNotEmpty() && file.originRevisionFor.equals(sha256, ignoreCase = true) ||
+                    file.headRevision.isNotEmpty() && file.sha256.equals(sha256, ignoreCase = true))
+            holds && local.freshStat(e.name) == before
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            log("Drive: could not verify ${file.name} here, keeping both recordings (${e.message})")
+            false
         }
     }
 

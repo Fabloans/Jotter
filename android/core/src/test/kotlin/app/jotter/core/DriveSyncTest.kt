@@ -133,6 +133,37 @@ class DriveSyncTest {
     private val old = "2026-12-21 0503.m4a"
     private val titled = "2026-12-21 0503 - Test.m4a"
 
+    @Test fun noExtraReadForAnUploadWithoutATitledRecordingOfTheSameMinute() {
+        drive.put("2026-12-21 0504 - Other.m4a", "recorded")
+        sync()
+        folder.put(old, "recorded")
+        var bytesRead = 0
+        val counted = object : LocalFolder by folder {
+            override fun open(name: String): InputStream = object : java.io.FilterInputStream(folder.open(name)) {
+                override fun read(b: ByteArray, off: Int, len: Int): Int =
+                    super.read(b, off, len).also { if (name == old && it > 0) bytesRead += it }
+            }
+        }
+        assertEquals(1, DriveSync(drive, counted, "F", state, {}).run().uploaded)
+        assertEquals("recorded".length, bytesRead) // just the upload
+    }
+
+    @Test fun aRedeliveryThatChangedDuringVerificationIsNotRemovedOrUploaded() {
+        drive.put(titled, "recorded")
+        sync()
+        folder.put(old, "recorded")
+        val changing = object : LocalFolder by folder {
+            override fun open(name: String): InputStream {
+                if (name == titled) folder.put(old, "still recording")
+                return folder.open(name)
+            }
+        }
+        val report = DriveSync(drive, changing, "F", state, {}).run()
+        assertEquals(0, report.uploaded)
+        assertEquals("still recording", folder.data[old])
+        assertEquals(1, sync().uploaded)
+    }
+
     @Test fun bothDevicesRetitleAndOneNoteRemainsUnderTheDriveName() {
         val id = drive.put(old, "recorded")
         sync()
@@ -605,6 +636,26 @@ class DriveSyncTest {
         assertEquals("normalized", phone.folder.data["note.m4a"])
         assertEquals(original, phone.folder.originals[origin])
         assertEquals(0, phone.sync().originals)   // only once
+    }
+
+    // The edit is not on Drive yet: the titled file there still holds the recording as it was made, and the upload of the edit keeps it.
+    @Test fun aSecondCopyOfARecordingEditedHereGoesOnlyWhenTheOriginalIsKept() {
+        for (onDrive in listOf(true, false)) for (backups in listOf(true, false)) {
+            val drive = FakeDrive()
+            val folder = FakeFolder().apply { keeps = backups }
+            val state = linkedMapOf<String, SyncEntry>()
+            fun sync() = DriveSync(drive, folder, "F", state, {}).run()
+            val id = drive.put(titled, original)
+            sync()
+            folder.edit(titled, "normalized")
+            if (onDrive) drive.put(old, original) else folder.put(old, original)
+            sync()
+            val case = "onDrive=$onDrive backups=$backups"
+            assertEquals("normalized", drive.items.getValue(id).data, case)
+            assertEquals(if (backups) listOf(titled) else listOf(titled, old), drive.names(), case)
+            assertEquals(!backups, old in folder.data, case)
+            if (backups) assertEquals(original, drive.revisions.getValue(drive.kept.single()), case)
+        }
     }
 
     @Test fun aRecordingEditedBeforeItsFirstUploadPutsItsOriginalUpFirst() {
