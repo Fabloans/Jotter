@@ -8,6 +8,10 @@ Keep entries short: one line per change, saying what is new or fixed in plain wo
 
 ## 1.2.2-Alpha1 (2026-12-28)
 
+### Changed
+
+- Windows: the record button only shows while a microphone is connected. It comes and goes by itself when you plug one in or out.
+
 ### Fixed
 
 - Windows and Android: a recording that arrives a second time is only removed when the same recording is certain to be kept under its title.

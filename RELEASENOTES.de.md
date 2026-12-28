@@ -8,6 +8,10 @@ Einträge kurz halten: eine Zeile pro Änderung, in einfachen Worten was neu ode
 
 ## 1.2.2-Alpha1 (2026-12-28)
 
+### Geändert
+
+- Windows: Der Aufnahmeknopf ist nur da, solange ein Mikrofon angeschlossen ist. Er kommt und geht von selbst, wenn du eines ein- oder aussteckst.
+
 ### Behoben
 
 - Windows und Android: Eine Aufnahme, die ein zweites Mal ankommt, wird nur noch entfernt, wenn dieselbe Aufnahme sicher unter ihrem Titel erhalten bleibt.
