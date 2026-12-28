@@ -8,6 +8,10 @@ Einträge kurz halten: eine Zeile pro Änderung, in einfachen Worten was neu ode
 
 ## 1.2.2-Alpha1 (2026-12-28)
 
+### Neu
+
+- Windows: Mit einem lokalen Sprachmodell erscheint das Transkript schon während der Transkription in der geöffneten Notiz. Es ist blasser dargestellt und erst bearbeitbar, wenn Korrekturen und Titel fertig sind.
+
 ### Geändert
 
 - Windows: Der Aufnahmeknopf ist nur da, solange ein Mikrofon angeschlossen ist. Er kommt und geht von selbst, wenn du eines ein- oder aussteckst.
