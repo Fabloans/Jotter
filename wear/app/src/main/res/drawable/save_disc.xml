@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The save button without its icon, for the tile (SideButton). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="44dp" android:height="44dp" android:viewportWidth="44" android:viewportHeight="44">
+    <path android:pathData="M14,4H30A10,10 0,0 1,40 14V30A10,10 0,0 1,30 40H14A10,10 0,0 1,4 30V14A10,10 0,0 1,14 4z" android:fillColor="#FFE0B050" />
+</vector>

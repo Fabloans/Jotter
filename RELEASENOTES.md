@@ -21,6 +21,7 @@ Keep entries short: one line per change, saying what is new or fixed in plain wo
 ### Changed
 
 - Android: a new look: cards in the list with the start of the text, filter chips, swipe to star or delete with "Undo", regrouped settings, a question about transcription at the first start, and screens that slide.
+- Wear OS: the look of the phone app: flat buttons, square ones for recording, grouped rows in menu, settings and list; the tile to match.
 
 ## 1.2.2-Alpha1 (2026-12-28)
 

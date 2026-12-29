@@ -21,6 +21,7 @@ Einträge kurz halten: eine Zeile pro Änderung, in einfachen Worten was neu ode
 ### Geändert
 
 - Android: Neues Aussehen: Karten in der Liste mit Textanfang, Filter-Chips, Wischen zum Markieren oder Löschen mit „Rückgängig“, neu gegliederte Einstellungen, eine Frage zur Transkription beim ersten Start und gleitende Übergänge.
+- Wear OS: das Aussehen der Handy-App: flache Knöpfe, eckige beim Aufnehmen, zusammenhängende Zeilen in Menü, Einstellungen und Liste; die Kachel passend dazu.
 
 ## 1.2.2-Alpha1 (2026-12-28)
 

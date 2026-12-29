@@ -69,11 +69,12 @@ class RecordTileService : TileService() {
         val ids = mapOf(
             BACKGROUND to R.drawable.screen_background,
             DISC to R.drawable.record_disc,
+            PAUSE_DISC to R.drawable.pause_disc,
             ICON_MIC to R.drawable.ic_mic,
             ICON_PAUSE to R.drawable.ic_pause,
             ICON_PLAY to R.drawable.ic_play,
             SIDE_DISC to R.drawable.side_disc,
-            SIDE_DISC_DISCARD to R.drawable.side_disc_discard,
+            SAVE_DISC to R.drawable.save_disc,
             ICON_CLOSE to R.drawable.ic_close,
             ICON_BIN to R.drawable.ic_delete_outline,
             ICON_CHECK to R.drawable.ic_check,
@@ -182,7 +183,7 @@ class RecordTileService : TileService() {
                 LayoutElementBuilders.FontStyle.Builder()
                     .setSize(sp(20f))
                     .setWeight(LayoutElementBuilders.FONT_WEIGHT_MEDIUM)
-                    .setColor(argb(GOLD_TEXT))
+                    .setColor(argb(INK))
                     .build(),
             )
         if (!state.paused) {
@@ -233,14 +234,15 @@ class RecordTileService : TileService() {
                     if (state.paused) ICON_PLAY else ICON_PAUSE,
                     if (state.paused) R.string.resume else R.string.pause,
                     loadClickable(id("pause", state)),
+                    paused = true,
                 ),
             )
             .addContent(LayoutElementBuilders.Spacer.Builder().setWidth(dp(2f)).build())
-            .addContent(side(ICON_CHECK, R.string.save, id("save", state)))
+            .addContent(side(ICON_CHECK, R.string.save, id("save", state), save = true))
             .build()
 
-    /** The big gold button as in the app: the disc with its ring and shadow, 88 dp in all, and the icon on top. */
-    private fun disc(icon: String, description: Int, click: ModifiersBuilders.Clickable): LayoutElementBuilders.LayoutElement =
+    /** The big button as in the app, 88 dp in all, and the icon on top: gold to record, dark to pause and resume. */
+    private fun disc(icon: String, description: Int, click: ModifiersBuilders.Clickable, paused: Boolean = false): LayoutElementBuilders.LayoutElement =
         LayoutElementBuilders.Box.Builder()
             .setWidth(dp(88f))
             .setHeight(dp(88f))
@@ -255,16 +257,18 @@ class RecordTileService : TileService() {
                     .build(),
             )
             .addContent(
-                LayoutElementBuilders.Image.Builder().setResourceId(DISC).setWidth(dp(88f)).setHeight(dp(88f)).build(),
+                LayoutElementBuilders.Image.Builder().setResourceId(if (paused) PAUSE_DISC else DISC).setWidth(dp(88f)).setHeight(dp(88f)).build(),
             )
-            .addContent(icon(icon, 40f, GRAPHITE))
+            .addContent(icon(icon, 40f, if (paused) INK else GRAPHITE))
             .build()
 
     /**
-     * A small side button as in the app: the dark disc with its rim and shadow and the icon on top; for confirming a discard in a
-     * quiet red. The picture is 44 dp for a 36 dp disc (room for the shadow), so the gaps beside it are 4 dp narrower each.
+     * A small side button as in the app: a flat dark disc, or the gold square that saves; the icon for confirming a discard in
+     * a quiet red. The picture is 44 dp for a 36 dp button, so the gaps beside it are 4 dp narrower each.
      */
-    private fun side(icon: String, description: Int, clickId: String, discard: Boolean = false): LayoutElementBuilders.LayoutElement =
+    private fun side(
+        icon: String, description: Int, clickId: String, discard: Boolean = false, save: Boolean = false,
+    ): LayoutElementBuilders.LayoutElement =
         LayoutElementBuilders.Box.Builder()
             .setWidth(dp(44f))
             .setHeight(dp(44f))
@@ -280,12 +284,12 @@ class RecordTileService : TileService() {
             )
             .addContent(
                 LayoutElementBuilders.Image.Builder()
-                    .setResourceId(if (discard) SIDE_DISC_DISCARD else SIDE_DISC)
+                    .setResourceId(if (save) SAVE_DISC else SIDE_DISC)
                     .setWidth(dp(44f))
                     .setHeight(dp(44f))
                     .build(),
             )
-            .addContent(icon(icon, if (icon == ICON_BIN) 20f else 22f, if (discard) DISCARD else GOLD_TEXT))
+            .addContent(icon(icon, if (icon == ICON_BIN) 20f else 22f, if (discard) DISCARD else if (save) GRAPHITE else INK))
             .build()
 
     private fun icon(id: String, size: Float, color: Int) = LayoutElementBuilders.Image.Builder()
@@ -322,7 +326,7 @@ class RecordTileService : TileService() {
     }
 
     private companion object {
-        const val RESOURCES_VERSION = "6"
+        const val RESOURCES_VERSION = "7"
         const val BACKGROUND = "background"
         const val TEXT_READY = "ready"
         const val TEXT_FAILED = "failed"
@@ -334,12 +338,12 @@ class RecordTileService : TileService() {
         const val ICON_CHECK = "check"
         const val ICON_BIN = "bin"
         const val SIDE_DISC = "side"
-        const val SIDE_DISC_DISCARD = "side-discard"
+        const val SAVE_DISC = "save"
+        const val PAUSE_DISC = "pause-disc"
         // Jotter's graphite and gold, as in the app.
         const val GRAPHITE = 0xFF1B1D20.toInt()
         const val DISCARD = 0xFFE0867C.toInt()
         const val INK = 0xFFECEAE4.toInt()
-        const val GOLD_TEXT = 0xFFE6BC66.toInt()
 
         /** Start time of the recording whose discarding waits for the answer; 0 when nothing is asked. */
         private var confirmDiscardOf = 0L
